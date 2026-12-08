@@ -29,24 +29,35 @@ portMUX_TYPE commandMux = portMUX_INITIALIZER_UNLOCKED;
 static const int buttonPin = 27;
 static const int LEDPin = 32;
 
-bool ledBlinking = false;
-bool ledState = LOW;
-
-unsigned long previousBlinkTime = 0;
-const unsigned long blinkInterval = 500;
-
 int buttonState = 0;
 int case_state = 0;
 
-//cisjordania flower
-//pink roses
-//country blues
+static const unsigned long debounceTime = 35;
+static const unsigned long longPressTime = 5000;
+static const unsigned long tapWindow = 2000;
+static const unsigned long blinkInterval = 250;
 
-//cutes
-//gerbera
+//button State
+bool buttonStableState = LOW;
+bool buttonLastReading = LOW;
+
+unsigned long lastDebounceTime = 0;
+unsigned long pressStartTime = 0;
+unsigned long lastTapTime = 0;
+
+//tap detection
+int tapCount = 0;
+bool longPressTriggered = false;
+
+//Alert states
+bool silentAlertActive = false;
+bool deterrentMode = false;
+
+//LED blinking
+bool ledState = false;
+unsigned long lastBlinkTime = 0;
 
 
-//dates should consist of an activity
 
 // ------------------------------------
 // BLE characteristic callbacks
@@ -99,7 +110,7 @@ void setup() {
   Serial.println("PrettySafe started");
 
   // Pin setup
-  pinMode(buttonPin, INPUT);
+  pinMode(buttonPin, INPUT_PULLDOWN);
   pinMode(LEDPin, OUTPUT);
   digitalWrite(LEDPin, LOW);
 
@@ -155,83 +166,17 @@ int button_pressed = 0;
 //debugging
 int message_deb_sent = 0;
 
-int pressCount = 0;
-int lastButtonState = LOW;
-int stableButtonState = LOW;
-
-unsigned long lastDebounceTime = 0;
-const unsigned long debounceDelay = 40;
-
-unsigned long lastPressTime = 0;
-const unsigned long pressResetTimeout = 2000; // 2 seconds
-
 void loop() {
- // Read the physical button
-  int reading = digitalRead(buttonPin);
+  // Detect button patterns
+  updateButton();
 
-  // Detect changes in the raw button signal
-  if (reading != lastButtonState) {
-    lastDebounceTime = millis();
-  }
+  // Update LED
+  updateDeterrentMode();
 
-  // Only accept the signal after it has remained stable
-  if (millis() - lastDebounceTime >= debounceDelay) {
+  // ------------------------------------
+  // Check BLE commands
+  // ------------------------------------
 
-    // Check if the stable button state changed
-    if (reading != stableButtonState) {
-
-      stableButtonState = reading;
-
-      // Button was pressed (LOW -> HIGH)
-      if (stableButtonState == HIGH) {
-
-        button_pressed = 1;
-
-        // Register the time of this press
-        lastPressTime = millis();
-
-        // Increase the press counter
-        pressCount++;
-
-        Serial.print("Button press count: ");
-        Serial.println(pressCount);
-
-        // Check for five consecutive presses
-        if (pressCount >= 5) {
-
-          Serial.println("Five consecutive presses detected!");
-
-          send_message(1);
-
-          // Reset the counter
-          pressCount = 0;
-        }
-      } else {
-
-        // Button was released
-        button_pressed = 0;
-
-        Serial.println("Button released");
-      }
-    }
-  }
-
-  lastButtonState = reading;
-
-  // Reset the press counter if 2 seconds have passed
-  // since the last button press
-  if (pressCount > 0 && millis() - lastPressTime >= pressResetTimeout) {
-
-    pressCount = 0;
-
-    Serial.println("Button press count reset - timeout");
-  }
-
-  //button logic
-  button_counter(); 
-  updateLED();
-
-  // Check if Android sent a command
   int receivedCommand = -1;
   bool newCommand = false;
 
@@ -246,45 +191,76 @@ void loop() {
   portEXIT_CRITICAL(&commandMux);
 
   // Process command outside the BLE callback
+  
   if (newCommand) {
-
     switch (receivedCommand) {
-
       case 0:
-        ledBlinking = true;
-
-        Serial.println("LED BLINKING");
+        digitalWrite(LEDPin, LOW);
+        Serial.println("LED OFF");
         break;
 
       case 1:
-        // Stop blinking and turn LED off
-        ledBlinking = false;
-        ledState = LOW;
-
-        digitalWrite(LEDPin, LOW);
-
-        Serial.println("LED BLINKING STOPPED");
+        digitalWrite(LEDPin, HIGH);
+        Serial.println("LED ON");
         break;
 
+      case 2:
+        deterrentMode = !deterrentMode;
+        Serial.print("Deterrent mode: ");
+        Serial.println(deterrentMode ? "ON" : "OFF");
+        // Reset timers when activating
+        lastBlinkTime = millis();
+        break;
+
+      case 3:
+        // Cancel everything
+        silentAlertActive = false;
+        deterrentMode = false;
+        tapCount = 0;
+        digitalWrite(LEDPin, LOW);
+        Serial.println("Alert cancelled");
+        // Message 5 = Alert cancelled
+        send_message(5);
+        break;
       default:
         Serial.println("Unknown BLE command");
         break;
     }
   }
+} 
+
+
+void activateSilentAlert() {
+  // Prevent duplicate activation
+  if (silentAlertActive) {
+    return;
+  }
+  silentAlertActive = true;
+  Serial.println("SILENT ALERT ACTIVATED!");
+  // Message 4 = Silent alert
+  send_message(4);
 }
+
 
 // ------------------------------------
 // Existing button functions
 // ------------------------------------
 int evaluation_ongoing = 0;
 int started = 0;
+int presses = 0;
 long starting_time = 0;
+long lastPresstime = 0;
 
 static long timepassed(long current_time) {
 
   if ((button_pressed == 1 ) && (started == 0)) {
     starting_time = millis();
+    lastPresstime = millis();
+
     started = 1;
+    presses++;
+    Serial.print("presses:");
+    Serial.println(presses);
     Serial.println("started counting time");
 
   } else if  ((button_pressed == 0) && (started == 1)){
@@ -294,53 +270,116 @@ static long timepassed(long current_time) {
     return current_time - starting_time;
 
   }
+
   return millis();
 }
 
 long passed_time = 0;
 
-void button_counter() {
-  passed_time = timepassed(millis());
 
-  if(evaluation_ongoing){
-    //TODO: change this into a switch case method
-    if ((passed_time >= 3000) && (passed_time < 5000)) {
-      Serial.println("3000 time has passed");
-      send_message(1);
-    } else if ((passed_time >= 5000)){
-      Serial.println("5000 time has passed");
-      send_message(1);
+void updateButton() {
+  unsigned long currentTime = millis();
+
+  // Read physical button
+  bool reading = digitalRead(buttonPin);
+
+  // Debouncing
+  if(reading != buttonLastReading) {
+    lastDebounceTime = currentTime;
     }
-    evaluation_ongoing = 0;
+
+  if ((currentTime - lastDebounceTime) >= debounceTime) {
+    // Button state changed
+    if (reading != buttonStableState) {
+      buttonStableState = reading;
+
+      // Button pressed
+      if (buttonStableState == HIGH) {
+        pressStartTime = currentTime;
+        longPressTriggered = false;
+        Serial.println("Button pressed");
+      } else {
+        unsigned long pressDuration = currentTime - pressStartTime;
+
+        Serial.println("Button released");
+
+        // Only count short presses
+        if (!longPressTriggered && pressDuration < longPressTime)
+            // Reset tap sequence if too much time passed
+            if (currentTime - lastTapTime > tapWindow) {
+              tapCount = 0;
+              tapCount++;
+              lastTapTime = currentTime;
+              Serial.print("Tap count: ");
+              Serial.println(tapCount);
+              // Five quick presses
+              if (tapCount >= 5) {
+                activateSilentAlert();
+                tapCount = 0;
+              }
+          }
+        }
+      }
+    }
+
+    buttonLastReading = reading;
+
+    // Long press detection
+    if (buttonStableState == HIGH && !longPressTriggered) {
+        if (currentTime - pressStartTime >= longPressTime) {
+            longPressTriggered = true;
+            Serial.println("5-second long press detected");
+            activateSilentAlert();
+            // Prevent the same press from counting as a tap
+            tapCount = 0;
+        }
+    }
+
+    // Expire incomplete tap sequences
+    if (tapCount > 0 && currentTime - lastTapTime > tapWindow) {
+      tapCount = 0;
+    }
+}
+
+
+void updateDeterrentMode() {
+  unsigned long currentTime = millis();
+  // Deterrent mode disabled
+  if (!deterrentMode) {
+    digitalWrite(LEDPin, LOW);
+
+    ledState = false;
+    return;
+  }
+
+    // LED flashing
+  if (currentTime - lastBlinkTime >= blinkInterval) {
+    lastBlinkTime = currentTime;
+
+    ledState = !ledState;
+    digitalWrite(LEDPin, ledState);
   }
 }
 
-static void send_message(int value){
-  messageCharacteristic->setValue(std::to_string(value));
+
+
+static void send_message(int value) {
+  if (!deviceConnected) {
+    Serial.println("No BLE client connected");
+
+    return;
+  }
+
+  messageCharacteristic->setValue(
+    std::to_string(value)
+  );
 
   messageCharacteristic->notify();
-  Serial.println("message sent");
+
+  Serial.print("BLE message sent: ");
+  Serial.println(value);
 }
 
-void updateLED() {
-
-  // Only blink if the mode is active
-  if (ledBlinking) {
-
-    unsigned long currentTime = millis();
-
-    // Check whether the blink interval has passed
-    if (currentTime - previousBlinkTime >= blinkInterval) {
-
-      previousBlinkTime = currentTime;
-
-      // Toggle LED state
-      ledState = !ledState;
-
-      digitalWrite(LEDPin, ledState);
-    }
-  }
-}
 
 static void LED_state(int state) {
   switch (state) {
