@@ -293,6 +293,7 @@ class MainActivity : AppCompatActivity() {
         api.terminarAlerta(
             tokenAtual, idAlerta,
             onSuccess = {
+                enviaCommandoLED(1)
                 handler.removeCallbacks(locationRunnable)   // desliga o temporizador do GPS
                 idAlertaAtivo = null                        // já não há alerta ativo
                 tvStatus.text = "Estado: Alerta terminado. Ainda bem!"
@@ -490,7 +491,8 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if(command == 1){
                     tvStatus.text = "Estado: Comando 1 (SOS) recebido"
-                    iniciarSOS()   // NOVO: o botão da pulseira dispara o SOS 🚨
+                    iniciarSOS()   // NOVO: o botão da pulseira dispara o SOS
+                    enviarComandoLED(0)
                 } else if(command == 2){
                     tvStatus.text = "Estado: Comando 2 alternativo recebido"
                 } else{

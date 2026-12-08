@@ -220,8 +220,7 @@ void loop() {
 
   // Reset the press counter if 2 seconds have passed
   // since the last button press
-  if (pressCount > 0 &&
-    millis() - lastPressTime >= pressResetTimeout) {
+  if (pressCount > 0 && millis() - lastPressTime >= pressResetTimeout) {
 
     pressCount = 0;
 
@@ -310,7 +309,7 @@ void button_counter() {
       send_message(1);
     } else if ((passed_time >= 5000)){
       Serial.println("5000 time has passed");
-      send_message(2);
+      send_message(1);
     }
     evaluation_ongoing = 0;
   }
